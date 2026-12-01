@@ -68,6 +68,8 @@ function Registro() {
   // Condición al llegar: signo de alarma (urgencia) y atención preferente que marca Admisión
   const [urg, setUrg] = useState('');
   const [pref, setPref] = useState('');
+  // Aviso al pulsar «Buscar» con un dato que todavía no sirve (por ejemplo, un DNI incompleto)
+  const [aviso, setAviso] = useState('');
   const now = useNow(60_000);
   const [today] = useState(() => isoDay(Date.now()));
   const dniOk = /^\d{8}$/.test(q);
@@ -126,7 +128,21 @@ function Registro() {
       )}
     >
       <Pasos paso={paso} />
-      <form onSubmit={(e) => { e.preventDefault(); if (dniOk) lookup(q); }} className="adm-search">
+      <form
+        onSubmit={(e) => {
+          e.preventDefault();
+          if (dniOk) {
+            setAviso('');
+            lookup(q);
+          } else if (/^\d+$/.test(q)) {
+            const faltan = 8 - q.length;
+            setAviso(`El DNI tiene 8 dígitos: falta${faltan > 1 ? 'n' : ''} ${faltan}.`);
+          } else if (!byName) {
+            setAviso('Escriba el DNI (8 dígitos) o al menos 3 letras del apellido.');
+          }
+        }}
+        className="adm-search"
+      >
         <label htmlFor="adm-q" className="sr-only">DNI o apellido del paciente</label>
         <Search aria-hidden="true" />
         <input
@@ -137,14 +153,17 @@ function Registro() {
             const v = e.target.value;
             setQ(/^\d/.test(v) ? v.replace(/\D/g, '').slice(0, 8) : v); // números: DNI; letras: apellido
             setFound(null);
+            setAviso('');
           }}
+          aria-describedby={aviso ? 'adm-aviso' : undefined}
           placeholder="DNI (8 dígitos) o apellido"
           autoFocus
           autoComplete="off"
         />
         <span className="adm-count" aria-live="polite">{/^\d+$/.test(q) && !dniOk ? `${q.length}/8` : ''}</span>
-        <button className="btn" disabled={!dniOk || loading}>Buscar</button>
+        <button className="btn" disabled={!q.trim() || loading}>Buscar</button>
       </form>
+      {aviso && <p id="adm-aviso" className="err adm-aviso" role="alert">{aviso}</p>}
 
       {byName && !found && (
         matches.length ? (
@@ -397,7 +416,10 @@ export default function Admision() {
   const now = useNow();
   const lists = Object.fromEntries(FILTROS.map((f) => [f.k, db.turns.filter((t) => f.of(t, now)).sort(f.k === 'llegan' ? (a, b) => a.cita.at - b.cita.at : byArrival)]));
   const counts = Object.fromEntries(FILTROS.map((f) => [f.k, lists[f.k].length]));
-  const [filter, setFilter] = useState(() => (counts.llegan ? 'llegan' : 'todos'));
+  // Mientras Admisión no elija otra lista, se muestran los citados por llegar si los hay, aunque lleguen después
+  // de abrir la pantalla (por ejemplo, una cita reservada por la web).
+  const [elegido, setElegido] = useState(null);
+  const filter = elegido ?? (counts.llegan ? 'llegan' : 'todos');
   return (
     <>
       <SectionHero
@@ -407,7 +429,7 @@ export default function Admision() {
         text="Ventanilla de Admisión: identifique al paciente, verifique su seguro y entréguele su turno."
         tiles={FILTROS.map((f) => ({ ...f, value: counts[f.k] }))}
         active={filter}
-        onPick={setFilter}
+        onPick={setElegido}
         label="Pacientes por etapa"
         actions={<Help role="adm" />}
       />

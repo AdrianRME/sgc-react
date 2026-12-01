@@ -139,6 +139,7 @@
 .adm-search input { flex: 1; min-width: 0; height: 44px; border: 0; background: none; outline: none; font: 500 1.25rem / 1 var(--mono); color: var(--ink); }
 .adm-search input::placeholder { font: 500 var(--fs-md) / 1 var(--font); letter-spacing: 0; color: var(--muted); }
 .adm-count { font-size: var(--fs-xs); font-weight: 600; color: var(--muted); font-variant-numeric: tabular-nums; }
+.adm-aviso { margin: 6px 0 0 16px; font-size: var(--fs-sm); }
 .adm-search .btn { height: 44px; padding: 0 20px; border-radius: var(--r-ctl); }
 
 .sis-test { display: inline-flex; align-items: center; gap: 6px; padding: 4px 10px; border-radius: var(--r-panel); border: 1px dashed var(--line-strong); font-size: var(--fs-xs); color: var(--muted); cursor: pointer; }
