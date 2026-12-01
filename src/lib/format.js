@@ -50,7 +50,13 @@ export function fmtAgo(t, now = Date.now()) {
   return fmtD(t);
 }
 
-export const ageAt = (nac, t = Date.now()) => Math.floor((t - new Date(`${nac}T00:00:00`)) / (365.25 * DAY));
+/** Edad cumplida en la fecha `t`, por calendario: el día del cumpleaños ya cuenta el año nuevo. */
+export const ageAt = (nac, t = Date.now()) => {
+  const [y, m, d] = String(nac).split('-').map(Number);
+  const f = new Date(t);
+  const antesDelCumple = f.getMonth() + 1 < m || (f.getMonth() + 1 === m && f.getDate() < d);
+  return f.getFullYear() - y - (antesDelCumple ? 1 : 0);
+};
 export const age = (nac) => ageAt(nac);
 export const maskDni = (dni) => `${String(dni).slice(0, 3)}•••••`;
 export const fullName = (p) => (p ? `${p.nom} ${p.ape}` : '—');
