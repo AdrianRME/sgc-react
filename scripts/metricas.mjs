@@ -27,7 +27,8 @@ const modulos = fuente.filter((f) => !pruebas.includes(f));
 // ---------- Funcionalidad · Adecuación: escenarios de la ruta completados ----------
 // Ejecuta los casos del simulador con las mismas reglas del sistema (src/store/actions.js) sobre una copia
 // de prueba. Un paso cumple si hace lo que debe: avanza sin error o, si el sistema debe impedirlo, lo rechaza.
-const { ESCENARIOS, crearSandbox, ejecutar, relojInicial } = await import('../src/lib/simulacion.js');
+const { ESCENARIOS, GRUPOS, crearSandbox, ejecutar, relojInicial } = await import('../src/lib/simulacion.js');
+const grupoDe = (esc) => GRUPOS.find((g) => g.k === esc.grupo)?.n ?? '';
 const reloj = relojInicial(new Date('2026-10-27T10:00:00').getTime()); // un martes: no depende del día en que se corre
 const copia = crearSandbox(reloj);
 let pasosOk = 0;
@@ -45,7 +46,7 @@ const completos = ESCENARIOS.filter((esc) => {
   const ok = fotos.length === esc.pasos.length && bien === fotos.length && ['ATENDIDO', 'CANCELADO'].includes(fin);
   pasosOk += bien;
   pasosTotal += esc.pasos.length;
-  console.log(`  ${ok ? 'CUMPLE' : 'FALLA '}  ${esc.titulo}: ${bien} de ${esc.pasos.length} pasos, termina ${fin ?? 'sin terminar'}`);
+  console.log(`  ${ok ? 'CUMPLE' : 'FALLA '}  [${grupoDe(esc)}] ${esc.titulo}: ${bien} de ${esc.pasos.length} pasos, termina ${fin ?? 'sin terminar'}`);
   return ok;
 }).length;
 console.log(`  X = escenarios completados / escenarios = ${completos} / ${ESCENARIOS.length} = ${dec(completos / ESCENARIOS.length)}`);

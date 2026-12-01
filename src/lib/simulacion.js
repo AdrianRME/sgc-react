@@ -12,21 +12,55 @@
  * - ui: lo que la simulación en vivo escribe y pulsa en la pantalla real de la estación (ver lib/simGuion.js).
  */
 import { DomainError, isCurrent, turnKey } from './clinical.js';
-import { ACTIVE_STATES, CANCEL, CIE, DAY, MIN, TRIAGE_STATION, moduloTriaje } from './constants.js';
+import { ACTIVE_STATES, CANCEL, CIE, DAY, MIN, MOTIVOS_ACCESO_HC, TRIAGE_STATION, moduloTriaje } from './constants.js';
 import { fmtHora, fmtSoles, fullName, startOfDay } from './format.js';
-import { especialidadSugerida, sugerirCita } from './agenda.js';
+import { cuposLibres, especialidadSugerida, sugerirCita } from './agenda.js';
 import { lastComprobante, lastRecipe } from './ids.js';
 import { applyChanges } from '../data/merge.js';
 import { buildSeed } from './seed.js';
 import { med } from './seedHistory.js';
 import {
-  assignCita, callTurn, cancelTurn, createTurn, finishConsult, registerPayment, saveTriage, searchAudit, startConsult, startTriage,
+  accesoJustificado, assignCita, callTurn, cancelTurn, checkIn, createTurn, finishConsult, registerLatePayment, registerPayment,
+  reservarCita, saveTriage, searchAudit, startConsult, startTriage,
 } from '../store/actions.js';
 
 const cie = (code) => CIE.find((c) => c[0] === code);
 const turnoDe = (db, mem, now) => db.turns.find((t) => t.id === mem.id && isCurrent(t, now));
 const pacienteDe = (db, dni) => db.patients.find((p) => p.dni === dni);
 const medicoDe = (db, u) => db.users.find((x) => x.u === u)?.n ?? u;
+const pad = (n) => String(n).padStart(2, '0');
+/** Fecha de nacimiento de alguien que cumple `anios` el mismo día de `now`. */
+const cumpleHoy = (now, anios) => {
+  const d = new Date(now);
+  return `${d.getFullYear() - anios}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+};
+/** Otro médico de Medicina General, distinto del que tiene la cita. */
+const otroMedico = (u) => (u === 'm.consulta' ? 'm.consulta2' : 'm.consulta');
+
+/**
+ * Varias acciones de dominio seguidas como un solo paso (por ejemplo, el triaje completo de un segundo paciente).
+ * Cada una ve el resultado de la anterior; los cambios se suman en orden.
+ */
+const enCadena = (...acciones) => (db, ctx, mem) => {
+  let d = db;
+  let res = null;
+  const changes = {};
+  for (const accion of acciones) {
+    res = accion(d, ctx, mem);
+    d = applyChanges(d, res.changes);
+    for (const [tabla, filas] of Object.entries(res.changes)) changes[tabla] = [...(changes[tabla] || []), ...filas];
+  }
+  return { ...res, changes };
+};
+
+/** Grupos del simulador: así la lista de casos no es interminable. */
+export const GRUPOS = [
+  { k: 'atencion', n: 'Atención habitual' },
+  { k: 'prioridad', n: 'Urgencias y prioridad' },
+  { k: 'reglas', n: 'Reglas y datos' },
+  { k: 'fallas', n: 'Fallas y contingencia' },
+  { k: 'seguridad', n: 'Seguridad y acceso' },
+];
 
 /** Hora de inicio: hoy a las 8:00 si es día de semana; si no, el lunes siguiente (los consultorios atienden). */
 export function relojInicial(now = Date.now()) {
@@ -50,6 +84,9 @@ export function crearSandbox(reloj) {
 const NUEVA = { dni: '46000250', nom: 'Elena', ape: 'Vargas Ruiz', nac: '1990-03-15', sexo: 'F', tel: '987 654 321' };
 const NUEVO_SIN_SIS = { dni: '46000257', nom: 'Marco', ape: 'Ríos Delgado', nac: '1987-08-02', sexo: 'M', tel: '987 222 333' };
 const GESTANTE = { dni: '46000262', nom: 'Lucía', ape: 'Mendoza Aguirre', nac: '1997-06-20', sexo: 'F', tel: '987 444 555' };
+/** Su fecha de nacimiento se calcula el día de la simulación: siempre cumple 60 años ese día. */
+const CUMPLE = { dni: '46000281', nom: 'Hilda', ape: 'Quispe Ramos', sexo: 'F', tel: '987 666 777' };
+const DATOS = { dni: '46000293', nom: 'Renzo', ape: 'Salazar Paz', nac: '1992-05-04', sexo: 'M', tel: '987 888 999' };
 const NORMAL = { pa: '118/76', fc: '78', fr: '16', t: '36.8', spo2: '98', peso: '64', talla: '1.62' };
 
 const buscar = (dni, texto) => ({
@@ -97,7 +134,28 @@ const cita = (texto) => ({
     mem.med = res.result.cita.med;
     mem.area = res.result.cita.area;
     mem.at = res.result.cita.at;
+    mem.esp = res.result.cita.esp;
   },
+});
+
+/** Cita reservada por la web (usuario «Citas por web»): primer cupo libre de hoy en Medicina General, dentro de una hora. */
+const reservaWeb = ({ dni, nac, titulo, texto, rechazo = false }) => ({
+  st: 'adm', quien: 'a.citasweb', min: 1, rechazo, titulo, texto,
+  accion: (db, ctx) => {
+    const c = cuposLibres(db, 'MG', ctx.now, { dias: 0 }).find((x) => x.at >= ctx.now + 50 * MIN) ?? {};
+    return reservarCita(db, ctx, { dni, nac, cita: { esp: 'MG', med: c.med, at: c.at }, canal: 'web' });
+  },
+  guarda: (res, mem) => {
+    mem.med = res.result.cita.med;
+    mem.area = res.result.cita.area;
+    mem.at = res.result.cita.at;
+  },
+});
+
+/** Llegada de un paciente con cita reservada: media hora antes de la cita. */
+const llegada = (texto) => ({
+  st: 'adm', quien: 'a.admision', min: 1, hasta: (mem) => mem.at - 30 * MIN, titulo: 'Llega y Admisión registra su llegada',
+  texto, accion: (db, ctx, mem) => checkIn(db, ctx, mem.id), ui: { tipo: 'llegada' },
 });
 
 const consulta = ({ notas, dx, meds = [], dest = 'Alta', destx = '', previo = [] }) => [
@@ -131,7 +189,7 @@ const alta = (texto) => ({ st: 'alta', min: 1, titulo: 'Fin del ciclo', texto })
 
 export const ESCENARIOS = [
   {
-    k: 'nuevo-sis', icon: 'shield', titulo: 'Paciente nuevo con SIS',
+    k: 'nuevo-sis', grupo: 'atencion', icon: 'shield', titulo: 'Paciente nuevo con SIS',
     resumen: 'Primera vez en el centro, asegurado: no paga y pasa directo a triaje.',
     pasos: [
       buscar(NUEVA.dni, 'El DNI no está registrado: se piden nombres, apellidos, fecha de nacimiento y teléfono. Al buscar, el sistema deja constancia en la auditoría (con el DNI enmascarado).'),
@@ -144,7 +202,7 @@ export const ESCENARIOS = [
     ],
   },
   {
-    k: 'nuevo-sin-sis', icon: 'scroll', titulo: 'Paciente nuevo sin seguro',
+    k: 'nuevo-sin-sis', grupo: 'atencion', icon: 'scroll', titulo: 'Paciente nuevo sin seguro',
     resumen: 'No asegurado: paga en Caja antes del triaje; el sistema controla el vuelto.',
     pasos: [
       buscar(NUEVO_SIN_SIS.dni, 'El DNI no está registrado: se toman sus datos.'),
@@ -169,7 +227,7 @@ export const ESCENARIOS = [
     ],
   },
   {
-    k: 'historial', icon: 'folder', titulo: 'Paciente con historial',
+    k: 'historial', grupo: 'atencion', icon: 'folder', titulo: 'Paciente con historial',
     resumen: 'Ya tiene historia y una alergia: el sistema bloquea una receta peligrosa.',
     pasos: [
       buscar('70000001', (db) => {
@@ -197,7 +255,7 @@ export const ESCENARIOS = [
     ],
   },
   {
-    k: 'prenatal', icon: 'bed', titulo: 'Gestante: control prenatal',
+    k: 'prenatal', grupo: 'atencion', icon: 'bed', titulo: 'Gestante: control prenatal',
     resumen: 'El motivo lleva la cita a Obstetricia, en la rama materno-infantil.',
     pasos: [
       buscar(GESTANTE.dni, 'Gestante sin historia en el centro: se toman sus datos.'),
@@ -214,7 +272,7 @@ export const ESCENARIOS = [
     ],
   },
   {
-    k: 'critico', icon: 'ambulance', titulo: 'Paciente crítico',
+    k: 'critico', grupo: 'prioridad', icon: 'ambulance', titulo: 'Paciente crítico',
     resumen: 'El triaje detecta una saturación baja: sobrecupo inmediato y derivación.',
     pasos: [
       buscar('70000002', (db) => `${fullName(pacienteDe(db, '70000002'))} llega con falta de aire. Tiene historia (hipertensión arterial).`),
@@ -231,7 +289,7 @@ export const ESCENARIOS = [
     ],
   },
   {
-    k: 'sis-caido', icon: 'satellite', titulo: 'Caída del SIS',
+    k: 'sis-caido', grupo: 'fallas', icon: 'satellite', titulo: 'Caída del SIS',
     resumen: 'El servicio del SIS no responde: la atención no se detiene (contingencia).',
     pasos: [
       { ...buscar(NUEVA.dni, 'Paciente nuevo: se toman sus datos. En Admisión se marca «Probar SIS caído» para simular que el servicio no responde.'), ui: { tipo: 'buscar', dni: NUEVA.dni, caido: true } },
@@ -247,7 +305,7 @@ export const ESCENARIOS = [
     ],
   },
   {
-    k: 'servidor', icon: 'warning', titulo: 'Caída del servidor',
+    k: 'servidor', grupo: 'fallas', icon: 'warning', titulo: 'Caída del servidor',
     resumen: 'El servidor falla al guardar el triaje: el sistema no pierde ni inventa datos.',
     pasos: [
       buscar('70000005', (db) => `${fullName(pacienteDe(db, '70000005'))}, con historia y SIS.`),
@@ -264,7 +322,7 @@ export const ESCENARIOS = [
     ],
   },
   {
-    k: 'sin-conexion', icon: 'locked', titulo: 'Prueba sin conexión',
+    k: 'sin-conexion', grupo: 'fallas', icon: 'locked', titulo: 'Prueba sin conexión',
     resumen: 'Caja pierde internet al cobrar: no se emite boleta hasta que vuelve la red.',
     pasos: [
       buscar('70000004', (db) => `${fullName(pacienteDe(db, '70000004'))}, no asegurado, ya tiene historia.`),
@@ -289,7 +347,7 @@ export const ESCENARIOS = [
     ],
   },
   {
-    k: 'no-se-presenta', icon: 'megaphone', titulo: 'No se presenta al llamado',
+    k: 'no-se-presenta', grupo: 'reglas', icon: 'megaphone', titulo: 'No se presenta al llamado',
     resumen: 'Se le llama dos veces y no acude: el turno se cierra y cuenta como abandono.',
     pasos: [
       buscar('70000006', (db) => `${fullName(pacienteDe(db, '70000006'))} saca su turno.`),
@@ -308,6 +366,247 @@ export const ESCENARIOS = [
       alta('En los indicadores de Jefatura cuenta como abandono, junto con los que no pagan o no asisten a su cita.'),
     ],
   },
+
+  /* ---------- Atención habitual ---------- */
+  {
+    k: 'cita-web', grupo: 'atencion', icon: 'calendar', titulo: 'Paciente con cita web',
+    resumen: 'Reservó su cita por internet: al llegar, Admisión solo registra su llegada.',
+    pasos: [
+      reservaWeb({
+        dni: '70000006', nac: '1983-01-15', titulo: 'Reserva su cita por la web',
+        texto: (db, mem) => `Desde su celular escribe su DNI y su fecha de nacimiento, elige Medicina General y el cupo de las ${fmtHora(mem.at)} con ${medicoDe(db, mem.med)}. No llama por teléfono ni hace cola para sacar cita.`,
+      }),
+      llegada('Media hora antes de su cita se acerca a la ventanilla. Admisión no lo vuelve a registrar: lo encuentra en «Citados por llegar» y marca su llegada. Con SIS no paga y pasa a triaje.'),
+      ...triaje({ motivo: 'Dolor de espalda desde hace una semana' }),
+      ...consulta({ notas: 'Lumbalgia mecánica, sin signos de alarma neurológica.', dx: ['M54.5'], meds: [med('Paracetamol 500 mg', '1 tableta', 'cada 8 h', 5)] }),
+      alta('No hizo falta asignarle cita después del triaje: ya la tenía. Su espera en consulta se mide desde la hora de su cita, así llegar temprano no empeora el indicador.'),
+    ],
+  },
+
+  /* ---------- Urgencias y prioridad ---------- */
+  {
+    k: 'urgencia', grupo: 'prioridad', icon: 'heart', titulo: 'Urgencia sin pago previo',
+    resumen: 'Sin seguro y con un signo de alarma: pasa primero a triaje y paga después.',
+    pasos: [
+      buscar('70000004', (db) => `${fullName(pacienteDe(db, '70000004'))} llega con mucho dolor. No tiene seguro.`),
+      {
+        st: 'adm', quien: 'a.admision', min: 1, titulo: 'Admisión marca el signo de alarma',
+        texto: 'Marca «Dolor intenso». Aunque no tiene seguro, el pago no detiene una urgencia: el turno pasa directo a triaje, primero en la lista, y Caja lo cobra después de la atención.',
+        accion: (db, ctx) => createTurn(db, ctx, { dni: '70000004', form: { tel: '999 000 104' }, sis: 'NO_ASEGURADO', urg: 'Dolor intenso' }),
+        ui: { tipo: 'registrar', form: { tel: '999 000 104' }, nuevo: false },
+      },
+      ...triaje({ vitals: { ...NORMAL, pa: '128/82', fc: '112', t: '38.2' }, motivo: 'Dolor abdominal intenso desde la mañana' }),
+      cita(),
+      ...consulta({ notas: 'Dolor epigástrico intenso, abdomen blando, sin signos de abdomen agudo.', dx: ['K29.7'], meds: [med('Omeprazol 20 mg', '1 cápsula', 'en ayunas', 14)] }),
+      {
+        st: 'caj', quien: 'c.caja', min: 3, titulo: 'Paga en Caja al salir',
+        texto: 'Caja lo tiene en «Por cobrar después». Paga S/ 20.00 en efectivo y recibe su boleta. Si se fuera sin pagar, la deuda quedaría registrada, pero su atención nunca se detuvo.',
+        accion: (db, ctx, mem) => registerLatePayment(db, ctx, mem.id, { metodo: 'EFECTIVO', recibido: 20 }),
+        ui: { tipo: 'cobrar', metodo: 'EFECTIVO', recibido: '20' },
+      },
+      alta('El turno queda atendido y pagado. En los indicadores cuenta como urgencia, con su espera medida desde que llegó.'),
+    ],
+  },
+  {
+    k: 'cumple-60', grupo: 'prioridad', icon: 'hourglass', titulo: 'Cumple 60 años hoy',
+    resumen: 'El día de su cumpleaños ya es adulto mayor: el sistema le da atención preferente.',
+    pasos: [
+      buscar(CUMPLE.dni, 'Paciente nueva: se toman sus datos. Hoy cumple 60 años.'),
+      { st: 'sis', quien: 'a.admision', min: 1, titulo: 'Verifica el seguro', texto: 'SIS activo: no paga.', ui: { tipo: 'sis' } },
+      {
+        st: 'adm', quien: 'a.admision', min: 2, titulo: 'Admisión genera el turno',
+        texto: 'Admisión no marca nada a mano: con la fecha de nacimiento, el sistema calcula que hoy cumplió 60 años y marca «Atención preferente: adulto mayor». La edad se cuenta por calendario, igual que en la base de datos (corrección INC-07).',
+        accion: (db, ctx) => createTurn(db, ctx, { dni: CUMPLE.dni, form: { ...CUMPLE, nac: cumpleHoy(ctx.now, 60) }, sis: 'ACTIVO' }),
+        ui: (now) => ({ tipo: 'registrar', form: { ...CUMPLE, nac: cumpleHoy(now, 60) }, nuevo: true }),
+      },
+      ...triaje({ motivo: 'Dolor lumbar al levantarse' }),
+      cita('En las listas de espera pasa antes que los pacientes de su misma prioridad que no tienen atención preferente (las urgencias siguen primero).'),
+      ...consulta({ notas: 'Lumbalgia mecánica, sin irradiación.', dx: ['M54.5'], meds: [med('Paracetamol 500 mg', '1 tableta', 'cada 8 h', 5)] }),
+      alta('La atención preferente queda en su turno. Un día antes, con 59 años, el mismo registro no habría sido preferente.'),
+    ],
+  },
+
+  /* ---------- Reglas y datos ---------- */
+  {
+    k: 'atencion-abierta', grupo: 'reglas', icon: 'stethoscope', titulo: 'Llamar con una atención abierta',
+    resumen: 'El médico intenta llamar a otro paciente sin cerrar la consulta actual: el sistema lo impide (CR-06).',
+    pasos: [
+      buscar('70000005', (db) => `${fullName(pacienteDe(db, '70000005'))} saca su turno. Detrás llega otro paciente que irá con el mismo médico.`),
+      registrar('70000005', { tel: '999 000 105' }, 'ACTIVO', 'Con SIS pasa a triaje.'),
+      {
+        ...registrar('70000006', { tel: '999 000 106' }, 'ACTIVO', 'Turno del segundo paciente. También tiene SIS.'),
+        titulo: 'Admisión genera el turno del segundo paciente', ui: undefined,
+        guarda: (res, mem) => { mem.id2 = res.result.id; },
+      },
+      ...triaje({ motivo: 'Dolor de garganta' }),
+      cita(),
+      {
+        st: 'enf', quien: 'e.triaje', min: 3, titulo: 'Triaje y cita del segundo paciente',
+        texto: (db, mem) => `${mem.id2} pasa por triaje y recibe una cita más tarde con el mismo médico, ${medicoDe(db, mem.med)}.`,
+        accion: enCadena(
+          (db, ctx, mem) => callTurn(db, ctx, mem.id2),
+          (db, ctx, mem) => startTriage(db, ctx, mem.id2),
+          (db, ctx, mem) => saveTriage(db, ctx, mem.id2, { ...NORMAL, motivo: 'Dolor de cabeza' }, ''),
+          (db, ctx, mem) => {
+            const t = db.turns.find((x) => x.id === mem.id2 && isCurrent(x, ctx.now));
+            const c = cuposLibres(db, mem.esp, ctx.now, { med: mem.med, dias: 0, except: turnKey(t) }).find((x) => x.at > mem.at);
+            return assignCita(db, ctx, mem.id2, { esp: mem.esp, med: mem.med, at: c?.at });
+          },
+        ),
+      },
+      ...consulta({
+        notas: 'Faringe congestiva, sin exudado.', dx: ['J06.9'], meds: [med('Paracetamol 500 mg', '1 tableta', 'cada 8 h', 3)],
+        previo: [{
+          st: 'med', quien: (mem) => mem.med, area: (mem) => mem.area, min: 5, rechazo: true, titulo: 'Intenta llamar al segundo paciente',
+          texto: 'Con la consulta todavía abierta, el médico pulsa «Llamar» para el segundo paciente. El sistema no lo deja: primero debe cerrar o devolver la atención actual. Así un consultorio nunca tiene a dos pacientes a la vez.',
+          accion: (db, ctx, mem) => callTurn(db, ctx, mem.id2),
+        }],
+      }),
+      {
+        st: 'med', quien: (mem) => mem.med, area: (mem) => mem.area, min: 1, titulo: 'Ahora sí llama al segundo paciente',
+        texto: (db, mem) => `Con la atención cerrada, el consultorio queda libre y ${mem.id2} aparece en la pantalla de sala.`,
+        accion: (db, ctx, mem) => callTurn(db, ctx, mem.id2),
+      },
+      alta('La regla vale igual en los módulos de triaje: una enfermera tampoco llama a otro paciente mientras tiene uno abierto.'),
+    ],
+  },
+  {
+    k: 'datos-invalidos', grupo: 'reglas', icon: 'clipboard', titulo: 'Datos mal ingresados',
+    resumen: 'DNI corto, ficha incompleta, signos imposibles, receta sin diagnóstico: el sistema los rechaza.',
+    pasos: [
+      {
+        st: 'adm', quien: 'a.admision', min: 1, rechazo: true, titulo: 'Escribe un DNI de 4 dígitos',
+        texto: 'El DNI tiene 8 dígitos. Con un número incompleto el sistema no busca ni genera un turno.',
+        accion: (db, ctx) => createTurn(db, ctx, { dni: '4600', form: DATOS, sis: 'ACTIVO' }),
+      },
+      buscar(DATOS.dni, 'Con el DNI completo, el sistema indica que es un paciente nuevo.'),
+      {
+        st: 'adm', quien: 'a.admision', min: 1, rechazo: true, titulo: 'Intenta generar el turno con la ficha vacía',
+        texto: 'Nombres, apellidos, fecha de nacimiento y sexo son obligatorios: el sistema marca cada campo que falta y no abre la historia clínica.',
+        accion: (db, ctx) => createTurn(db, ctx, { dni: DATOS.dni, form: { nom: '', ape: '', nac: '', sexo: '', tel: '' }, sis: 'ACTIVO' }),
+      },
+      {
+        st: 'adm', quien: 'a.admision', min: 1, rechazo: true, titulo: 'Lo marca como gestante por error',
+        texto: 'El paciente es varón: el sistema no acepta para él la atención preferente de gestante.',
+        accion: (db, ctx) => createTurn(db, ctx, { dni: DATOS.dni, form: DATOS, sis: 'ACTIVO', pref: 'GESTANTE' }),
+      },
+      registrar(DATOS.dni, DATOS, 'ACTIVO', 'Con los datos corregidos se abre su historia clínica y se genera el turno.'),
+      ...triaje().slice(0, 2),
+      {
+        st: 'enf', quien: 'e.triaje', min: 4, rechazo: true, titulo: 'Escribe una saturación de 150 %',
+        texto: 'La saturación de oxígeno va de 50 a 100 %. El sistema marca el campo («SpO₂ entre 50 y 100») y no guarda el triaje.',
+        accion: (db, ctx, mem) => saveTriage(db, ctx, mem.id, { ...NORMAL, spo2: '150', motivo: 'Tos con flema' }, ''),
+        ui: { tipo: 'triaje', vitals: { ...NORMAL, spo2: '150' }, motivo: 'Tos con flema' },
+      },
+      { ...triaje({ motivo: 'Tos con flema' })[2], min: 1, titulo: 'Corrige la saturación y guarda', texto: 'Con 98 % el triaje se guarda y el sistema calcula la prioridad.' },
+      cita(),
+      ...consulta({
+        notas: 'Tos productiva de 4 días, roncantes aislados. Bronquitis aguda.', dx: ['J20.9'], meds: [med('Paracetamol 500 mg', '1 tableta', 'cada 8 h', 3)],
+        previo: [
+          {
+            st: 'med', quien: (mem) => mem.med, area: (mem) => mem.area, min: 6, rechazo: true, titulo: 'Intenta cerrar sin diagnóstico',
+            texto: 'Toda atención necesita al menos un diagnóstico CIE-10: sin él, el sistema no cierra la atención ni emite la receta.',
+            accion: (db, ctx, mem) => finishConsult(db, ctx, mem.id, { notas: 'Tos productiva de 4 días.', dx: [], meds: [], dest: 'Alta', destx: '' }),
+          },
+          {
+            st: 'med', quien: (mem) => mem.med, area: (mem) => mem.area, min: 2, rechazo: true, titulo: 'Indica 45 días de reposo',
+            texto: 'El descanso médico va de 1 a 30 días. El sistema pide corregirlo antes de cerrar.',
+            accion: (db, ctx, mem) => finishConsult(db, ctx, mem.id, { notas: 'Tos productiva de 4 días.', dx: [[...cie('J20.9'), 'D']], meds: [], dest: 'Reposo médico', destx: '45' }),
+          },
+        ],
+      }),
+      alta('Cada rechazo mostró un mensaje claro, sin textos técnicos, y ninguno dejó datos guardados a medias.'),
+    ],
+  },
+
+  /* ---------- Seguridad y acceso ---------- */
+  {
+    k: 'historia-protegida', grupo: 'seguridad', icon: 'scan', titulo: 'Historia clínica protegida',
+    resumen: 'Otro médico no puede llamar a la paciente ni abrir su historia sin un motivo; todo queda en la auditoría.',
+    pasos: [
+      buscar('70000003', (db) => `${fullName(pacienteDe(db, '70000003'))} tiene historia en el centro. Al buscarla, la auditoría guarda la búsqueda con el DNI enmascarado (700•••••).`),
+      registrar('70000003', { tel: '999 000 103' }, 'ACTIVO', 'Con SIS pasa a triaje. A sus 67 años tiene atención preferente.'),
+      ...triaje({ motivo: 'Tos seca desde hace una semana' }),
+      cita(),
+      {
+        st: 'med', quien: (mem) => otroMedico(mem.med), min: 2, rechazo: true, titulo: 'Otro médico intenta llamarla',
+        texto: (db, mem) => `${medicoDe(db, otroMedico(mem.med))} pulsa «Llamar» sobre ${mem.id}. El sistema no lo deja: tiene cita con ${medicoDe(db, mem.med)} y solo su médico puede llamarla.`,
+        accion: (db, ctx, mem) => callTurn(db, ctx, mem.id),
+      },
+      {
+        st: 'med', quien: (mem) => otroMedico(mem.med), min: 1, rechazo: true, titulo: 'Intenta abrir su historia sin motivo',
+        texto: 'Como hoy no la atiende, para abrir su historia clínica debe elegir un motivo. Sin motivo, el sistema no se la muestra.',
+        accion: (db, ctx) => accesoJustificado(db, ctx, '70000003', ''),
+      },
+      {
+        st: 'med', quien: (mem) => otroMedico(mem.med), min: 1, titulo: 'La abre con un motivo',
+        texto: `Elige «${MOTIVOS_ACCESO_HC[1]}». Ahora puede leerla, y la auditoría guarda quién la abrió, cuándo y por qué.`,
+        accion: (db, ctx) => accesoJustificado(db, ctx, '70000003', MOTIVOS_ACCESO_HC[1]),
+      },
+      ...consulta({ notas: 'Tos seca, pulmones limpios. Faringitis viral.', dx: ['J06.9'], meds: [med('Paracetamol 500 mg', '1 tableta', 'cada 8 h', 3)] }),
+      alta('Jefatura puede revisar en la auditoría cada acceso a una historia clínica: los de su médico y los justificados.'),
+    ],
+  },
+  {
+    k: 'cobro-protegido', grupo: 'seguridad', icon: 'ticket', titulo: 'Cobro protegido',
+    resumen: 'No pasa a triaje sin pagar, no se cobra con un medio inválido y no se cobra dos veces.',
+    pasos: [
+      buscar('70000004', (db) => `${fullName(pacienteDe(db, '70000004'))}, no asegurado, ya tiene historia.`),
+      registrar('70000004', { tel: '999 000 104' }, 'NO_ASEGURADO', 'El turno queda «Pendiente de pago».'),
+      {
+        st: 'enf', quien: 'e.triaje', min: 2, rechazo: true, titulo: 'Enfermería intenta llamarlo antes del pago',
+        texto: 'Con el pago pendiente, el turno no aparece en la lista de triaje y el sistema no deja llamarlo. Solo una urgencia pasa sin pagar.',
+        accion: (db, ctx, mem) => callTurn(db, ctx, mem.id),
+      },
+      {
+        st: 'caj', quien: 'c.caja', min: 2, rechazo: true, titulo: 'Caja intenta registrarlo como SIS',
+        texto: 'El paciente no tiene seguro y «SIS» no es un medio de pago: el sistema solo acepta efectivo, tarjeta o billetera digital.',
+        accion: (db, ctx, mem) => registerPayment(db, ctx, mem.id, { metodo: 'SIS' }),
+      },
+      {
+        st: 'caj', quien: 'c.caja', min: 1, titulo: 'Cobra con Yape',
+        texto: 'Se registra el pago y se emite la boleta con su número correlativo. El paciente pasa a la lista de triaje.',
+        accion: (db, ctx, mem) => registerPayment(db, ctx, mem.id, { metodo: 'BILLETERA' }),
+        ui: { tipo: 'cobrar', metodo: 'BILLETERA' },
+      },
+      {
+        st: 'caj', quien: 'c.caja2', min: 1, rechazo: true, titulo: 'La otra caja intenta cobrarle de nuevo',
+        texto: 'Desde la segunda caja se intenta cobrar el mismo turno. Ya está pagado: el sistema no emite una segunda boleta.',
+        accion: (db, ctx, mem) => registerPayment(db, ctx, mem.id, { metodo: 'TARJETA' }),
+      },
+      ...triaje({ motivo: 'Dolor de cabeza y mareo' }),
+      cita(),
+      ...consulta({ notas: 'Cefalea tensional, examen neurológico normal.', dx: ['R51'], meds: [med('Paracetamol 500 mg', '1 tableta', 'cada 8 h', 3)] }),
+      alta('Una sola boleta por atención: Caja la ve en su cuadre del día y Jefatura en los indicadores.'),
+    ],
+  },
+  {
+    k: 'identidad', grupo: 'seguridad', icon: 'idcard', titulo: 'Identidad del paciente',
+    resumen: 'Por la web solo reserva quien sabe su DNI y su fecha de nacimiento, y nadie tiene dos turnos a la vez.',
+    pasos: [
+      reservaWeb({
+        dni: '70000005', nac: '1990-01-01', rechazo: true, titulo: 'Alguien intenta reservar con su DNI',
+        texto: 'Escribe el DNI de Ana, pero no sabe su fecha de nacimiento. El sistema responde con un mensaje general: no dice si el DNI existe ni muestra ningún dato.',
+      }),
+      reservaWeb({
+        dni: '70000005', nac: '1994-09-30', titulo: 'Ana reserva su cita',
+        texto: (db, mem) => `Con su DNI y su fecha de nacimiento reserva para hoy a las ${fmtHora(mem.at)} con ${medicoDe(db, mem.med)}.`,
+      }),
+      reservaWeb({
+        dni: '70000005', nac: '1994-09-30', rechazo: true, titulo: 'Intenta reservar una segunda cita',
+        texto: 'Solo se puede tener una cita o un turno a la vez: así nadie acapara los cupos.',
+      }),
+      {
+        st: 'adm', quien: 'a.admision', min: 1, hasta: (mem) => mem.at - 30 * MIN, rechazo: true, titulo: 'Admisión intenta sacarle otro turno',
+        texto: 'Al llegar, por error se le intenta generar un turno nuevo. El sistema avisa que ya tiene uno activo: el mismo paciente no aparece dos veces en la cola.',
+        accion: (db, ctx) => createTurn(db, ctx, { dni: '70000005', form: { tel: '999 000 105' }, sis: 'ACTIVO' }),
+      },
+      { ...llegada('Admisión busca su cita en «Citados por llegar» y registra su llegada. Con SIS pasa a triaje.'), hasta: undefined },
+      ...triaje({ motivo: 'Dolor de cabeza frecuente' }),
+      ...consulta({ notas: 'Cefalea tensional episódica, examen neurológico normal.', dx: ['R51'], meds: [med('Paracetamol 500 mg', '1 tableta', 'cada 8 h', 3)] }),
+      alta('La reserva fallida, la reserva válida y la llegada quedan en la auditoría con la hora y el canal (web o Admisión).'),
+    ],
+  },
 ];
 
 /**
@@ -321,8 +620,10 @@ export function ejecutar(esc, base, reloj) {
   let now = reloj;
   const mem = {};
   const fotos = [];
-  for (const [n, p] of esc.pasos.entries()) {
-    now = Math.max(now + (p.min ?? 2) * MIN, p.hasta?.(mem) ?? 0);
+  for (const [n, paso] of esc.pasos.entries()) {
+    now = Math.max(now + (paso.min ?? 2) * MIN, paso.hasta?.(mem) ?? 0);
+    // Lo que escribe la simulación en vivo puede depender del día (por ejemplo, una fecha de nacimiento)
+    const p = typeof paso.ui === 'function' ? { ...paso, ui: paso.ui(now) } : paso;
     const quien = db.users.find((u) => u.u === (typeof p.quien === 'function' ? p.quien(mem) : p.quien)) || null;
     // La enfermera trabaja en su módulo de triaje; el médico, en el consultorio de la cita
     const area = typeof p.area === 'function' ? p.area(mem) : quien?.role === 'enf' ? moduloTriaje(db.users, quien.u) : undefined;

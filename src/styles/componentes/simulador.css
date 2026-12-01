@@ -9,7 +9,18 @@
 
 .sim-body { display: grid; grid-template-columns: 270px minmax(0, 1fr); gap: 18px; }
 
-/* Casos */
+/* Casos, por grupo */
+.sim-lado { display: flex; flex-direction: column; gap: 10px; min-width: 0; }
+.sim-grupos { display: flex; flex-wrap: wrap; gap: 6px; }
+.sim-grupo {
+  display: inline-flex; align-items: center; gap: 6px; padding: 5px 10px;
+  border: 1px solid var(--line); border-radius: var(--r-pill); background: var(--surface); color: var(--ink-2);
+  font-size: var(--fs-xs); font-weight: 600; cursor: pointer;
+  transition: background 0.15s var(--ease), border-color 0.15s var(--ease), color 0.15s var(--ease);
+}
+.sim-grupo:hover { background: var(--surface-2); color: var(--ink); }
+.sim-grupo[aria-pressed='true'] { border-color: var(--brand, var(--st-med)); background: color-mix(in oklab, var(--brand, var(--st-med)) 12%, var(--surface)); color: var(--ink); }
+.sim-grupo-n { min-width: 20px; padding: 0 6px; border-radius: var(--r-pill); background: var(--sunken); text-align: center; font-variant-numeric: tabular-nums; }
 .sim-esc { display: flex; flex-direction: column; gap: 6px; }
 .sim-esc-b {
   display: flex; align-items: flex-start; gap: 10px; width: 100%; padding: 10px; text-align: left;

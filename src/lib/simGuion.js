@@ -242,6 +242,20 @@ export const GUIONES = {
     }
     await d.pulsar(await d.esperarA(() => d.boton('Finalizar atención')));
   },
+  /** Llegada de un paciente con cita reservada: el botón «Registrar llegada» de su tarjeta en «Citados por llegar». */
+  async llegada(d, u, f) {
+    const id = f.turno?.id ?? '';
+    const deSuTarjeta = (b) => {
+      for (let a = b.parentElement, n = 0; a && n < 6; a = a.parentElement, n++) if (texto(a).includes(id)) return true;
+      return false;
+    };
+    const buscarBoton = () => [...d.raiz.querySelectorAll('button')].find((b) => visible(b) && texto(b).includes('Registrar llegada') && deSuTarjeta(b));
+    // La tarjeta está en la pestaña «Citados por llegar» del resumen; si se ve otra, se abre esa primero
+    const pestana = [...d.raiz.querySelectorAll('button')].find((b) => visible(b) && /citados por llegar/i.test(texto(b)));
+    if (!buscarBoton() && pestana) await d.pulsar(pestana);
+    const boton = await d.esperarA(buscarBoton);
+    await d.pulsar(boton, 'Su cita ya estaba reservada: solo se registra la llegada');
+  },
   async noShow(d) {
     await d.pulsar(await d.esperarA(() => d.boton('No se presentó')));
     const dlg = await d.esperarA(() => document.querySelector('.dialog[role="dialog"]'));

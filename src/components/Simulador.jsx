@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import { AnimatePresence, m } from 'motion/react';
 import { ChevronLeft, ChevronRight, Clock, MonitorPlay, Pause, Play, RotateCcw, Server, ServerCrash, ShieldAlert, Tv, Users, WifiOff } from 'lucide-react';
-import { ESCENARIOS, crearSandbox, ejecutar, relojInicial } from '../lib/simulacion.js';
+import { ESCENARIOS, GRUPOS, crearSandbox, ejecutar, relojInicial } from '../lib/simulacion.js';
 import { iniciarVivo } from '../lib/simVivo.js';
 import { ROUTE } from '../lib/constants.js';
 import { fmtHora, fmtLongDay, fmtSoles, fullName } from '../lib/format.js';
@@ -82,6 +82,9 @@ export default function Simulador({ onClose }) {
   const [i, setI] = useState(0);
   const [auto, setAuto] = useState(false);
   const esc = ESCENARIOS.find((e) => e.k === k);
+  // Los casos se muestran por grupo: así la lista no se vuelve interminable
+  const [grupo, setGrupo] = useState(esc.grupo);
+  const lista = ESCENARIOS.filter((e) => e.grupo === grupo);
   const fotos = useMemo(() => ejecutar(esc, base, reloj), [esc, base, reloj]);
   const f = fotos[i];
   const last = i === fotos.length - 1;
@@ -94,6 +97,10 @@ export default function Simulador({ onClose }) {
     setK(key);
     setI(0);
     setAuto(false);
+  };
+  const verGrupo = (g) => {
+    setGrupo(g);
+    if (esc.grupo !== g) elegir(ESCENARIOS.find((e) => e.grupo === g).k);
   };
   const ir = (n) => setI(Math.max(0, Math.min(fotos.length - 1, n)));
 
@@ -134,14 +141,23 @@ export default function Simulador({ onClose }) {
       </header>
 
       <div className="sim-body">
-        <nav className="sim-esc" aria-label="Casos para simular">
-          {ESCENARIOS.map((e) => (
-            <button key={e.k} type="button" className="sim-esc-b" aria-pressed={e.k === k} onClick={() => elegir(e.k)}>
-              <Icono name={e.icon} size={30} />
-              <span><b>{e.titulo}</b><small>{e.resumen}</small></span>
-            </button>
-          ))}
-        </nav>
+        <div className="sim-lado">
+          <div className="sim-grupos" role="group" aria-label={`Tipos de caso: ${ESCENARIOS.length} casos en ${GRUPOS.length} grupos`}>
+            {GRUPOS.map((g) => (
+              <button key={g.k} type="button" className="sim-grupo" aria-pressed={g.k === grupo} onClick={() => verGrupo(g.k)}>
+                {g.n} <span className="sim-grupo-n">{ESCENARIOS.filter((e) => e.grupo === g.k).length}</span>
+              </button>
+            ))}
+          </div>
+          <nav className="sim-esc" aria-label={`Casos: ${GRUPOS.find((g) => g.k === grupo).n}`}>
+            {lista.map((e) => (
+              <button key={e.k} type="button" className="sim-esc-b" aria-pressed={e.k === k} onClick={() => elegir(e.k)}>
+                <Icono name={e.icon} size={30} />
+                <span><b>{e.titulo}</b><small>{e.resumen}</small></span>
+              </button>
+            ))}
+          </nav>
+        </div>
 
         <section className="sim-main" aria-live="polite">
           <div className="sim-top">

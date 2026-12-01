@@ -13,7 +13,7 @@ import { DomainError, isCurrent } from '../lib/clinical.js';
 import { AREAS } from '../lib/constants.js';
 import { fmtHora } from '../lib/format.js';
 import {
-  assignCita, callNext, callTurn, cancelTurn, createTurn, currentThresholds, finishConsult, registerLatePayment, registerPayment,
+  assignCita, callNext, callTurn, cancelTurn, checkIn, createTurn, currentThresholds, finishConsult, registerLatePayment, registerPayment,
   saveTriage, searchAudit, startConsult, startTriage,
 } from '../store/actions.js';
 import { nota as notaEntra } from '../lib/motion.js';
@@ -42,7 +42,7 @@ const ESTACION = {
 const ACEPTA = {
   buscar: [searchAudit], registrar: [createTurn], cobrar: [registerPayment, registerLatePayment], llamar: [callTurn, callNext],
   rellamar: [callTurn], iniciar: [startTriage, startConsult], triaje: [saveTriage], cita: [assignCita], consulta: [finishConsult],
-  noShow: [cancelTurn],
+  noShow: [cancelTurn], llegada: [checkIn],
 };
 const LECTURA_MS = 3200;
 /** Tiempo extra cuando el paso abre un documento (ticket, boleta, constancia o receta), para alcanzar a verlo. */
