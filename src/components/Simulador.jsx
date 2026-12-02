@@ -1,7 +1,11 @@
 import { useEffect, useMemo, useState } from 'react';
 import { AnimatePresence, m } from 'motion/react';
-import { ChevronLeft, ChevronRight, Clock, MonitorPlay, Pause, Play, RotateCcw, Server, ServerCrash, ShieldAlert, Tv, Users, WifiOff } from 'lucide-react';
+import { BrainCircuit, ChevronLeft, ChevronRight, Clock, MonitorPlay, Pause, Play, RotateCcw, Server, ServerCrash, ShieldAlert, Tv, Users, WifiOff } from 'lucide-react';
 import { ESCENARIOS, GRUPOS, crearSandbox, ejecutar, relojInicial } from '../lib/simulacion.js';
+import { DIAS_ATRAS, cargaMLHecha, cargarPacientesML, marcarCargaML, ultimaCargaML } from '../lib/cargaML.js';
+import { ahoraReal } from '../lib/reloj.js';
+import { isoDay } from '../lib/format.js';
+import { useStore } from '../store/useStore.js';
 import { iniciarVivo } from '../lib/simVivo.js';
 import { ROUTE } from '../lib/constants.js';
 import { fmtHora, fmtLongDay, fmtSoles, fullName } from '../lib/format.js';
@@ -59,6 +63,45 @@ function Ficha({ f }) {
         <div><dt>Atención</dt><dd>{t.consult ? `${t.consult.dx.map((d) => d[0]).join(', ')} · ${t.consult.dest}${t.consult.destx ? ` (${t.consult.destx})` : ''} · receta ${t.consult.rec}` : t.cancel ? `Cerrado: ${t.cancel.motivo}` : '—'}</dd></div>
       </dl>
     </div>
+  );
+}
+
+/**
+ * Carga de pacientes para mostrar el ML: solo en el modo visita (los datos quedan en este navegador) y una vez al día.
+ * Al día siguiente vuelve a estar disponible.
+ */
+function CargaML() {
+  const { db, repo, run } = useStore();
+  const [ultima, setUltima] = useState(() => ultimaCargaML());
+  const [cargando, setCargando] = useState(false);
+  const hecha = cargaMLHecha(ultima);
+  const enVisita = repo?.kind === 'visita' || repo?.kind === 'local';
+  const motivo = !db
+    ? 'Ingrese al sistema con una cuenta de prueba para cargar pacientes.'
+    : !enVisita
+      ? 'Disponible solo en el modo visita: los pacientes se guardan en este navegador y no tocan la base del centro.'
+      : hecha
+        ? `Hoy ya se cargaron ${ultima.total} turnos. Vuelva a intentarlo mañana.`
+        : `Agrega los pacientes de hoy hasta esta hora y una parte de los últimos ${DIAS_ATRAS} días, para ver el ML con más datos. Una vez al día.`;
+  const cargar = async () => {
+    setCargando(true);
+    const lote = (ultima?.lote ?? 0) + 1;
+    const r = await run(cargarPacientesML, { lote });
+    setCargando(false);
+    if (r.ok) {
+      const info = { dia: isoDay(ahoraReal()), lote, ...r.result };
+      marcarCargaML(info);
+      setUltima(info);
+    }
+  };
+  const bloqueada = !db || !enVisita || hecha;
+  return (
+    <>
+      <button type="button" className="btn sec sim-vivo" onClick={cargar} disabled={bloqueada || cargando} title={motivo} aria-describedby="sim-ml-nota">
+        <BrainCircuit aria-hidden="true" /> {cargando ? 'Cargando pacientes…' : hecha ? 'Pacientes para el ML: ya cargados hoy' : 'Cargar pacientes para el ML'}
+      </button>
+      <small id="sim-ml-nota" className={`sim-ml-nota ${bloqueada ? '' : 'sr-only'}`}>{motivo}</small>
+    </>
   );
 }
 
@@ -137,6 +180,7 @@ export default function Simulador({ onClose }) {
           <button type="button" className="btn sec sim-vivo" onClick={() => { iniciarVivo('hora-punta:20'); onClose(); }} title="Muchos pacientes llegan en una hora y el centro los atiende con las reglas reales">
             <Users aria-hidden="true" /> Hora punta: 20 pacientes en 1 hora
           </button>
+          <CargaML />
         </div>
       </header>
 

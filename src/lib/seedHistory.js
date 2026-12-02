@@ -238,15 +238,15 @@ const DEST_BY_PRIO = {
  * `fixed` son visitas pasadas de pacientes con nombre, que se integran en su día.
  * Lo que todavía no ocurrió respecto de `now` (una cita futura, una consulta pendiente) queda abierto.
  */
-export function generateHistory({ now, days, todayUntil, seed = 2026, firstHc = 107, fixed = [] }) {
+export function generateHistory({ now, days, todayUntil, seed = 2026, firstHc = 107, fixed = [], ocupados = [] }) {
   const r = rng(seed);
   const patients = [];
   const turns = [];
   const audit = [];
   const lastVisitDay = new Map();
   const busyUntil = new Map();
-  // La agenda ve los turnos generados hasta el momento: así cada cita ocupa su cupo
-  const agenda = { users: DEMO_USERS, horarios: DEMO_HORARIOS, turns };
+  // La agenda ve los turnos generados hasta el momento (y los `ocupados` que ya existen): así cada cita ocupa su cupo
+  const agenda = { users: DEMO_USERS, horarios: DEMO_HORARIOS, get turns() { return ocupados.length ? [...ocupados, ...turns] : turns; } };
   let dniSeq = 71000000;
   let hcSeq = firstHc;
 

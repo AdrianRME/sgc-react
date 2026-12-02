@@ -166,6 +166,7 @@
 
 /* Hora punta: contadores por estación, últimos eventos y resultado final */
 .sim-acc { display: flex; flex-direction: column; gap: 6px; flex: none; }
+.sim-ml-nota { max-width: 320px; font-size: var(--fs-xs); line-height: 1.35; color: var(--ink-2); }
 .hp-bar { grid-template-columns: auto minmax(0, 1fr) auto; }
 .hp-centro { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
 .hp-cont { display: flex; flex-wrap: wrap; gap: 6px; }
